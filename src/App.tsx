@@ -15,6 +15,9 @@ import {
   LogOut,
 } from 'lucide-react';
 import {
+  AccessRole,
+  AccessStatus,
+  AccessUserRecord,
   AppView,
   CartItem,
   CatalogItem,
@@ -37,6 +40,13 @@ import {
   signOutSession,
   subscribeAuthState,
 } from './services/auth';
+import {
+  ensureAndFetchUserAccess,
+  listAccessUsers,
+  removeAccessUser,
+  updateUserAccessStatus,
+  upsertAuthorizedEmail,
+} from './services/accessControl';
 import { createId, formatMXN } from './utils/formatters';
 import { PatientsView } from './components/PatientsView';
 import { LabOrdersView } from './components/LabOrdersView';
@@ -46,6 +56,8 @@ import { SettingsView } from './components/SettingsView';
 import { TranspositorView } from './components/TranspositorView';
 import { BrandLogo } from './components/BrandLogo';
 import { LoginView } from './components/LoginView';
+import { OrderTrackingView } from './components/OrderTrackingView';
+import { PendingAccessView } from './components/PendingAccessView';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'pacientes', label: 'Pacientes', icon: Users },
@@ -56,9 +68,30 @@ const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ class
   { id: 'ajustes', label: 'Ajustes', icon: Settings },
 ];
 
+function readInitialTrackingRoute(): { enabled: boolean; folio: string } {
+  if (typeof window === 'undefined') return { enabled: false, folio: '' };
+  const params = new URLSearchParams(window.location.search);
+  const folioParam = params.get('folio')?.trim() ?? '';
+  const rastreoParam = params.get('rastreo');
+  const hash = window.location.hash.toLowerCase();
+  const enabled = Boolean(
+    folioParam || rastreoParam !== null || hash.includes('rastreo')
+  );
+  return { enabled, folio: folioParam };
+}
+
 export default function App() {
+  const initialTracking = useMemo(() => readInitialTrackingRoute(), []);
+  const [publicTrackingMode, setPublicTrackingMode] = useState(
+    initialTracking.enabled
+  );
   const [authLoading, setAuthLoading] = useState(true);
   const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
+  const [accessChecking, setAccessChecking] = useState(false);
+  const [accessRecord, setAccessRecord] = useState<AccessUserRecord | null>(null);
+  const [accessSyncWarning, setAccessSyncWarning] = useState(false);
+  const [accessUsers, setAccessUsers] = useState<AccessUserRecord[]>([]);
+  const [loadingAccessUsers, setLoadingAccessUsers] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState<AppView>('pacientes');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -98,11 +131,27 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toastMsg]);
 
+  const refreshAccessUsers = useCallback(async () => {
+    setLoadingAccessUsers(true);
+    try {
+      const users = await listAccessUsers();
+      setAccessUsers(users);
+    } catch {
+      // Silenciar si aún no existen permisos de listado en Firestore
+    } finally {
+      setLoadingAccessUsers(false);
+    }
+  }, []);
+
   useEffect(() => {
     const unsubscribeAuth = subscribeAuthState((user) => {
       setAuthUser(user);
       setAuthLoading(false);
       if (!user) {
+        setAccessChecking(false);
+        setAccessRecord(null);
+        setAccessSyncWarning(false);
+        setAccessUsers([]);
         setPatients([]);
         setLabOrders([]);
         setSales([]);
@@ -120,16 +169,33 @@ export default function App() {
     return () => unsubscribeAuth();
   }, []);
 
-  useEffect(() => {
-    if (!authUser) return;
-    setLoading(true);
-    setAuthError(null);
-    const unsubscribeSync = opticalRepository.subscribeSyncStatus(setSyncStatus);
-    let active = true;
-    opticalRepository
-      .loadAll()
-      .then((snapshot) => {
-        if (!active) return;
+  const verifyUserAndLoadWorkspace = useCallback(
+    async (user: AuthSessionUser, isMounted: () => boolean = () => true) => {
+      setAccessChecking(true);
+      setAuthError(null);
+
+      const { record, syncWarning } = await ensureAndFetchUserAccess(user);
+      if (!isMounted()) return;
+
+      setAccessRecord(record);
+      setAccessSyncWarning(syncWarning);
+      setAccessChecking(false);
+
+      if (record.status !== 'approved') {
+        setPatients([]);
+        setLabOrders([]);
+        setSales([]);
+        setCatalog([]);
+        setSettings(DEFAULT_SETTINGS);
+        setAccessUsers([]);
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      try {
+        const snapshot = await opticalRepository.loadAll();
+        if (!isMounted()) return;
         setPatients(snapshot.patients);
         setLabOrders(snapshot.labOrders);
         setSales(snapshot.sales);
@@ -137,23 +203,36 @@ export default function App() {
         setSettings(snapshot.settings);
         setSelectedSaleId(snapshot.sales[0]?.id ?? null);
         setLoading(false);
-      })
-      .catch(async (error) => {
-        if (!active) return;
+
+        if (record.role === 'admin') {
+          void refreshAccessUsers();
+        }
+      } catch (error) {
+        if (!isMounted()) return;
         if (error instanceof UnauthorizedCloudAccessError) {
           setAuthError(
-            `La cuenta ${authUser.email || 'seleccionada'} no está autorizada para acceder a COE Visión Lux.`
+            `La cuenta ${user.email || 'seleccionada'} no tiene permisos vigentes en Cloud Firestore.`
           );
           await signOutSession();
           opticalRepository.clearLocalCache();
         }
         setLoading(false);
-      });
+      }
+    },
+    [refreshAccessUsers]
+  );
+
+  useEffect(() => {
+    if (!authUser) return;
+    let active = true;
+    const unsubscribeSync = opticalRepository.subscribeSyncStatus(setSyncStatus);
+    void verifyUserAndLoadWorkspace(authUser, () => active);
+
     return () => {
       active = false;
       unsubscribeSync();
     };
-  }, [authUser?.uid]);
+  }, [authUser, verifyUserAndLoadWorkspace]);
 
   // Métricas limpias para barra superior
   const summaryStats = useMemo(() => {
@@ -356,6 +435,48 @@ export default function App() {
     showToast('Datos de demostración restablecidos');
   };
 
+  const handlePreauthorizeUser = async (
+    email: string,
+    role: AccessRole,
+    displayName?: string
+  ) => {
+    await upsertAuthorizedEmail(
+      email,
+      role,
+      authUser?.email || '',
+      displayName
+    );
+    await refreshAccessUsers();
+    showToast(`Acceso autorizado para ${email}`);
+  };
+
+  const handleUpdateAccessUser = async (
+    emailId: string,
+    status: AccessStatus,
+    role: AccessRole
+  ) => {
+    await updateUserAccessStatus(emailId, status, role, authUser?.email || '');
+    await refreshAccessUsers();
+    showToast(
+      status === 'approved'
+        ? `Acceso autorizado para ${emailId}`
+        : status === 'rejected'
+          ? `Acceso revocado para ${emailId}`
+          : `Permiso actualizado para ${emailId}`
+    );
+  };
+
+  const handleDeleteAccessUser = async (emailId: string) => {
+    await removeAccessUser(emailId);
+    await refreshAccessUsers();
+    showToast(`Registro eliminado (${emailId})`);
+  };
+
+  const pendingAccessCount = useMemo(
+    () => accessUsers.filter((u) => u.status === 'pending').length,
+    [accessUsers]
+  );
+
   const handleNavClick = (view: AppView) => {
     setActiveView(view);
     setMobileMenuOpen(false);
@@ -365,12 +486,22 @@ export default function App() {
     setMobileMenuOpen(false);
     await signOutSession();
     opticalRepository.clearLocalCache();
+    setAccessRecord(null);
+    setAccessUsers([]);
+    setAccessSyncWarning(false);
   };
 
-  if (authLoading) {
+  if (
+    publicTrackingMode &&
+    (!authUser || (accessRecord && accessRecord.status !== 'approved'))
+  ) {
+    return <OrderTrackingView initialFolio={initialTracking.folio} />;
+  }
+
+  if (authLoading || (authUser && accessChecking && !accessRecord)) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm text-slate-500">Verificando sesión...</div>
+        <div className="text-sm text-slate-500">Verificando sesión y permisos...</div>
       </div>
     );
   }
@@ -380,6 +511,35 @@ export default function App() {
       <LoginView
         externalError={authError}
         onClearExternalError={() => setAuthError(null)}
+        onOpenTracking={() => setPublicTrackingMode(true)}
+      />
+    );
+  }
+
+  if (!accessRecord || accessRecord.status !== 'approved') {
+    return (
+      <PendingAccessView
+        accessRecord={
+          accessRecord ?? {
+            id: authUser.uid,
+            email: authUser.email,
+            displayName: authUser.displayName,
+            uid: authUser.uid,
+            role: 'staff',
+            status: 'pending',
+            requestedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }
+        }
+        checking={accessChecking}
+        syncWarning={accessSyncWarning}
+        onRetryCheck={() => {
+          void verifyUserAndLoadWorkspace(authUser);
+        }}
+        onSignOut={() => {
+          void handleSignOut();
+        }}
+        onOpenTracking={() => setPublicTrackingMode(true)}
       />
     );
   }
@@ -429,6 +589,11 @@ export default function App() {
                 {id === 'pos' && posCart.length > 0 && (
                   <span className="font-mono text-xs tabular-nums text-teal-700 font-semibold">
                     {posCart.reduce((acc, item) => acc + item.cantidad, 0)}
+                  </span>
+                )}
+                {id === 'ajustes' && accessRecord.role === 'admin' && pendingAccessCount > 0 && (
+                  <span className="font-mono text-xs tabular-nums text-amber-700 font-semibold">
+                    {pendingAccessCount}
                   </span>
                 )}
               </button>
@@ -679,6 +844,14 @@ export default function App() {
               onSaveSettings={handleSaveSettings}
               onSaveCatalog={handleSaveCatalog}
               onResetDemoData={handleResetDemoData}
+              currentUserEmail={authUser.email}
+              isAdmin={accessRecord.role === 'admin'}
+              accessUsers={accessUsers}
+              loadingAccessUsers={loadingAccessUsers}
+              onRefreshAccessUsers={refreshAccessUsers}
+              onPreauthorizeUser={handlePreauthorizeUser}
+              onUpdateAccessUser={handleUpdateAccessUser}
+              onDeleteAccessUser={handleDeleteAccessUser}
             />
           )}
         </main>

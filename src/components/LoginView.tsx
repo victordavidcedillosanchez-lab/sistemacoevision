@@ -1,16 +1,18 @@
 import React, { useState } from 'react';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, Search } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { mapAuthErrorMessage, signInWithGoogle } from '../services/auth';
 
 interface LoginViewProps {
   externalError?: string | null;
   onClearExternalError?: () => void;
+  onOpenTracking?: () => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
   externalError = null,
   onClearExternalError,
+  onOpenTracking,
 }) => {
   const [rememberSession, setRememberSession] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -102,6 +104,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </label>
           </div>
         </div>
+
+        {onOpenTracking && (
+          <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4 text-center">
+            <p className="text-xs text-slate-600">
+              ¿Eres paciente y quieres saber cómo va tu pedido?
+            </p>
+            <button
+              type="button"
+              onClick={onOpenTracking}
+              className="mt-2 inline-flex items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/70 px-4 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100/70 transition-colors cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5" />
+              Consultar estado de mi pedido
+            </button>
+          </div>
+        )}
 
         <p className="mt-4 text-center text-[11px] text-slate-400">
           Acceso exclusivo para personal autorizado · COE Visión Lux

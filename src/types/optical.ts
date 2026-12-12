@@ -128,3 +128,36 @@ export type AppView =
   | 'notas'
   | 'transpositor'
   | 'ajustes';
+
+export interface PublicOrderTracking {
+  id: string;
+  folio: string;
+  relatedFolio?: string;
+  tipoRegistro: 'laboratorio' | 'venta';
+  estatus: LabOrderStatus | 'Venta registrada';
+  clienteIniciales: string;
+  resumenTrabajo: string;
+  fechaCreacion: string;
+  fechaPromesa?: string;
+  actualizadoEn: string;
+  opticaNombre: string;
+  opticaWhatsapp: string;
+  opticaDireccion: string;
+}
+
+export type AccessRole = 'admin' | 'staff';
+
+export type AccessStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AccessUserRecord {
+  id: string; // correo electrónico normalizado en minúsculas
+  email: string;
+  displayName: string;
+  uid?: string;
+  role: AccessRole;
+  status: AccessStatus;
+  requestedAt: string;
+  updatedAt: string;
+  approvedBy?: string;
+}
+

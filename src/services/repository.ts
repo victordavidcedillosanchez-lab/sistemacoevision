@@ -21,6 +21,7 @@ import {
   LabOrder,
   OpticalSettings,
   Patient,
+  PublicOrderTracking,
   SaleNote,
 } from '../types/optical';
 import { db } from './firebase';
@@ -85,6 +86,7 @@ export const FIRESTORE_COLLECTIONS = {
   labOrders: 'lab_orders',
   sales: 'sales',
   catalog: 'catalog',
+  orderTracking: 'order_tracking',
 } as const;
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -307,17 +309,129 @@ async function syncCollectionToFirestore<T extends { id: string }>(
   }
 }
 
+function maskClientName(fullName: string): string {
+  const cleaned = fullName.trim();
+  if (!cleaned || cleaned.toLowerCase() === 'público en general') {
+    return 'Cliente';
+  }
+  const parts = cleaned.split(/\s+/);
+  if (parts.length === 1) return parts[0];
+  return `${parts[0]} ${parts[1].charAt(0).toUpperCase()}.`;
+}
+
+function buildPublicTrackingRecords(
+  labOrders: LabOrder[],
+  sales: SaleNote[],
+  settings: OpticalSettings
+): PublicOrderTracking[] {
+  const byId = new Map<string, PublicOrderTracking>();
+  const labById = new Map<string, LabOrder>();
+  const labByFolio = new Map<string, LabOrder>();
+  const nowIso = new Date().toISOString();
+  const opticaNombre = settings.nombreOptica || DEFAULT_SETTINGS.nombreOptica;
+  const opticaWhatsapp = settings.whatsapp || settings.telefono || DEFAULT_SETTINGS.whatsapp;
+  const opticaDireccion = settings.direccion || DEFAULT_SETTINGS.direccion;
+
+  labOrders.forEach((order) => {
+    const folioKey = order.folio.trim().toUpperCase();
+    if (!folioKey) return;
+    labById.set(order.id, order);
+    labByFolio.set(folioKey, order);
+
+    const resumenTrabajo =
+      [order.tipoVision, order.armazon].filter(Boolean).join(' · ') ||
+      'Trabajo óptico de laboratorio';
+
+    byId.set(folioKey, {
+      id: folioKey,
+      folio: folioKey,
+      tipoRegistro: 'laboratorio',
+      estatus: order.estatus,
+      clienteIniciales: maskClientName(order.patientName),
+      resumenTrabajo,
+      fechaCreacion: order.fechaCreacion,
+      fechaPromesa: order.fechaPromesa || undefined,
+      actualizadoEn: nowIso,
+      opticaNombre,
+      opticaWhatsapp,
+      opticaDireccion,
+    });
+  });
+
+  sales.forEach((sale) => {
+    const folioKey = sale.folio.trim().toUpperCase();
+    if (!folioKey) return;
+
+    const linkedOrder =
+      (sale.labOrderId ? labById.get(sale.labOrderId) : undefined) ??
+      (sale.labOrderFolio
+        ? labByFolio.get(sale.labOrderFolio.trim().toUpperCase())
+        : undefined);
+
+    const itemsSummary = sale.items
+      .slice(0, 2)
+      .map((item) => item.descripcion)
+      .filter(Boolean)
+      .join(' · ');
+
+    const resumenTrabajo = linkedOrder
+      ? [linkedOrder.tipoVision, linkedOrder.armazon].filter(Boolean).join(' · ') ||
+        itemsSummary ||
+        'Trabajo óptico'
+      : itemsSummary || 'Compra en mostrador';
+
+    byId.set(folioKey, {
+      id: folioKey,
+      folio: folioKey,
+      relatedFolio: linkedOrder?.folio.trim().toUpperCase(),
+      tipoRegistro: 'venta',
+      estatus: linkedOrder ? linkedOrder.estatus : 'Venta registrada',
+      clienteIniciales: maskClientName(sale.patientName),
+      resumenTrabajo,
+      fechaCreacion: sale.fecha,
+      fechaPromesa: linkedOrder?.fechaPromesa || undefined,
+      actualizadoEn: nowIso,
+      opticaNombre,
+      opticaWhatsapp,
+      opticaDireccion,
+    });
+  });
+
+  return Array.from(byId.values());
+}
+
+/**
+ * Consulta pública de estado de pedido por folio exacto (sin listar la colección).
+ */
+export async function lookupPublicOrderByFolio(
+  rawFolio: string
+): Promise<PublicOrderTracking | null> {
+  const normalized = rawFolio.trim().toUpperCase().replace(/\s+/g, '');
+  if (!/^[A-Z0-9_-]{3,32}$/.test(normalized)) {
+    return null;
+  }
+
+  const snap = await getDoc(
+    doc(db, FIRESTORE_COLLECTIONS.orderTracking, normalized)
+  );
+  if (!snap.exists()) {
+    return null;
+  }
+  return snap.data() as PublicOrderTracking;
+}
+
 /**
  * Repositorio de Cloud Firestore con caché y respaldo automático en localStorage.
  *
  * - Colecciones en Firestore: `settings/main`, `patients/{id}`, `lab_orders/{id}`,
- *   `sales/{id}` y `catalog/{id}`.
+ *   `sales/{id}`, `catalog/{id}` y `order_tracking/{folio}`.
  * - Si hay fallos temporales de red, la operación continúa sin bloqueos usando
  *   `LocalStorageOpticalRepository`.
  */
 export class FirestoreOpticalRepository implements OpticalRepository {
   readonly mode = 'firestore' as const;
   private readonly localCache = new LocalStorageOpticalRepository();
+  private latestSnapshot: OpticalStoreSnapshot | null = null;
   private syncStatus: CloudSyncStatus = 'syncing';
   private activeCloudOps = 0;
   private listeners = new Set<(status: CloudSyncStatus) => void>();
@@ -385,7 +499,9 @@ export class FirestoreOpticalRepository implements OpticalRepository {
 
       // Primer arranque con proyecto Firestore vacío: siembra inicial con datos COE
       if (cloudIsEmpty) {
+        this.latestSnapshot = localSnapshot;
         await this.pushSnapshotToFirestore(db, localSnapshot);
+        await this.syncPublicTracking(localSnapshot);
         this.endCloudOp(true);
         return localSnapshot;
       }
@@ -428,6 +544,7 @@ export class FirestoreOpticalRepository implements OpticalRepository {
         catalog,
         settings,
       };
+      this.latestSnapshot = syncedSnapshot;
 
       await Promise.all([
         this.localCache.savePatients(syncedSnapshot.patients),
@@ -437,6 +554,7 @@ export class FirestoreOpticalRepository implements OpticalRepository {
         this.localCache.saveSettings(syncedSnapshot.settings),
       ]);
 
+      await this.syncPublicTracking(syncedSnapshot);
       this.endCloudOp(true);
       return syncedSnapshot;
     } catch (error) {
@@ -455,6 +573,9 @@ export class FirestoreOpticalRepository implements OpticalRepository {
   }
 
   async savePatients(patients: Patient[]): Promise<void> {
+    if (this.latestSnapshot) {
+      this.latestSnapshot = { ...this.latestSnapshot, patients };
+    }
     await this.localCache.savePatients(patients);
     this.beginCloudOp();
 
@@ -471,11 +592,14 @@ export class FirestoreOpticalRepository implements OpticalRepository {
   }
 
   async saveLabOrders(orders: LabOrder[]): Promise<void> {
+    const base = this.latestSnapshot ?? (await this.localCache.loadAll());
+    this.latestSnapshot = { ...base, labOrders: orders };
     await this.localCache.saveLabOrders(orders);
     this.beginCloudOp();
 
     try {
       await syncCollectionToFirestore(db, FIRESTORE_COLLECTIONS.labOrders, orders);
+      await this.syncPublicTracking(this.latestSnapshot);
       this.endCloudOp(true);
     } catch (error) {
       console.warn(
@@ -487,11 +611,14 @@ export class FirestoreOpticalRepository implements OpticalRepository {
   }
 
   async saveSales(sales: SaleNote[]): Promise<void> {
+    const base = this.latestSnapshot ?? (await this.localCache.loadAll());
+    this.latestSnapshot = { ...base, sales };
     await this.localCache.saveSales(sales);
     this.beginCloudOp();
 
     try {
       await syncCollectionToFirestore(db, FIRESTORE_COLLECTIONS.sales, sales);
+      await this.syncPublicTracking(this.latestSnapshot);
       this.endCloudOp(true);
     } catch (error) {
       console.warn(
@@ -503,6 +630,9 @@ export class FirestoreOpticalRepository implements OpticalRepository {
   }
 
   async saveCatalog(catalog: CatalogItem[]): Promise<void> {
+    if (this.latestSnapshot) {
+      this.latestSnapshot = { ...this.latestSnapshot, catalog };
+    }
     await this.localCache.saveCatalog(catalog);
     this.beginCloudOp();
 
@@ -525,6 +655,8 @@ export class FirestoreOpticalRepository implements OpticalRepository {
       siguienteFolioLab: Math.max(1, Number(settings.siguienteFolioLab) || 201),
     };
 
+    const base = this.latestSnapshot ?? (await this.localCache.loadAll());
+    this.latestSnapshot = { ...base, settings: normalizedSettings };
     await this.localCache.saveSettings(normalizedSettings);
     this.beginCloudOp();
 
@@ -533,6 +665,7 @@ export class FirestoreOpticalRepository implements OpticalRepository {
         doc(db, FIRESTORE_COLLECTIONS.settings, FIRESTORE_COLLECTIONS.settingsDocId),
         stripUndefined(normalizedSettings)
       );
+      await this.syncPublicTracking(this.latestSnapshot);
       this.endCloudOp(true);
     } catch (error) {
       console.warn(
@@ -545,10 +678,12 @@ export class FirestoreOpticalRepository implements OpticalRepository {
 
   async resetDemoData(): Promise<OpticalStoreSnapshot> {
     const freshSnapshot = await this.localCache.resetDemoData();
+    this.latestSnapshot = freshSnapshot;
     this.beginCloudOp();
 
     try {
       await this.pushSnapshotToFirestore(db, freshSnapshot);
+      await this.syncPublicTracking(freshSnapshot);
       this.endCloudOp(true);
     } catch (error) {
       console.warn(
@@ -558,6 +693,23 @@ export class FirestoreOpticalRepository implements OpticalRepository {
       this.endCloudOp(false);
     }
     return freshSnapshot;
+  }
+
+  private async syncPublicTracking(snapshot: OpticalStoreSnapshot): Promise<void> {
+    try {
+      const records = buildPublicTrackingRecords(
+        snapshot.labOrders,
+        snapshot.sales,
+        snapshot.settings
+      );
+      await syncCollectionToFirestore(
+        db,
+        FIRESTORE_COLLECTIONS.orderTracking,
+        records
+      );
+    } catch (error) {
+      console.warn('No se pudo actualizar order_tracking público:', error);
+    }
   }
 
   private async pushSnapshotToFirestore(
