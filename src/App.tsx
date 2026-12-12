@@ -13,14 +13,17 @@ import {
   CloudOff,
   RefreshCw,
   LogOut,
+  CalendarDays,
 } from 'lucide-react';
 import {
   AccessRole,
   AccessStatus,
   AccessUserRecord,
+  AppointmentStatus,
   AppView,
   CartItem,
   CatalogItem,
+  EyeExamAppointment,
   LabOrder,
   LabOrderStatus,
   OpticalSettings,
@@ -47,6 +50,11 @@ import {
   updateUserAccessStatus,
   upsertAuthorizedEmail,
 } from './services/accessControl';
+import {
+  deleteAppointment,
+  listAppointments,
+  updateAppointmentStatus,
+} from './services/publicStorefront';
 import { createId, formatMXN } from './utils/formatters';
 import { PatientsView } from './components/PatientsView';
 import { LabOrdersView } from './components/LabOrdersView';
@@ -58,33 +66,47 @@ import { BrandLogo } from './components/BrandLogo';
 import { LoginView } from './components/LoginView';
 import { OrderTrackingView } from './components/OrderTrackingView';
 import { PendingAccessView } from './components/PendingAccessView';
+import { PublicStorefrontView } from './components/PublicStorefrontView';
+import { AppointmentsView } from './components/AppointmentsView';
+
+type AppRouteMode = 'storefront' | 'tracking' | 'system';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'pacientes', label: 'Pacientes', icon: Users },
   { id: 'laboratorio', label: 'Laboratorio', icon: FlaskConical },
   { id: 'pos', label: 'Punto de Venta', icon: ShoppingBag },
   { id: 'notas', label: 'Notas de Venta', icon: Receipt },
+  { id: 'citas', label: 'Citas', icon: CalendarDays },
   { id: 'transpositor', label: 'Transpositor Óptico', icon: Compass },
   { id: 'ajustes', label: 'Ajustes', icon: Settings },
 ];
 
-function readInitialTrackingRoute(): { enabled: boolean; folio: string } {
-  if (typeof window === 'undefined') return { enabled: false, folio: '' };
+function readRouteFromWindow(): { mode: AppRouteMode; folio: string } {
+  if (typeof window === 'undefined') return { mode: 'storefront', folio: '' };
+  const pathname = window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(window.location.search);
   const folioParam = params.get('folio')?.trim() ?? '';
   const rastreoParam = params.get('rastreo');
   const hash = window.location.hash.toLowerCase();
-  const enabled = Boolean(
-    folioParam || rastreoParam !== null || hash.includes('rastreo')
-  );
-  return { enabled, folio: folioParam };
+
+  if (pathname === '/sistema' || pathname.startsWith('/sistema/')) {
+    return { mode: 'system', folio: '' };
+  }
+  if (
+    folioParam ||
+    rastreoParam !== null ||
+    pathname === '/rastreo' ||
+    hash.includes('rastreo')
+  ) {
+    return { mode: 'tracking', folio: folioParam };
+  }
+  return { mode: 'storefront', folio: '' };
 }
 
 export default function App() {
-  const initialTracking = useMemo(() => readInitialTrackingRoute(), []);
-  const [publicTrackingMode, setPublicTrackingMode] = useState(
-    initialTracking.enabled
-  );
+  const initialRoute = useMemo(() => readRouteFromWindow(), []);
+  const [routeMode, setRouteMode] = useState<AppRouteMode>(initialRoute.mode);
+  const [trackingFolio, setTrackingFolio] = useState(initialRoute.folio);
   const [authLoading, setAuthLoading] = useState(true);
   const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
   const [accessChecking, setAccessChecking] = useState(false);
@@ -92,6 +114,8 @@ export default function App() {
   const [accessSyncWarning, setAccessSyncWarning] = useState(false);
   const [accessUsers, setAccessUsers] = useState<AccessUserRecord[]>([]);
   const [loadingAccessUsers, setLoadingAccessUsers] = useState(false);
+  const [appointments, setAppointments] = useState<EyeExamAppointment[]>([]);
+  const [loadingAppointments, setLoadingAppointments] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState<AppView>('pacientes');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -131,6 +155,35 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toastMsg]);
 
+  const navigateToRoute = useCallback((nextMode: AppRouteMode) => {
+    setRouteMode(nextMode);
+    if (nextMode !== 'tracking') {
+      setTrackingFolio('');
+    }
+    if (typeof window !== 'undefined') {
+      const nextPath =
+        nextMode === 'system'
+          ? '/sistema'
+          : nextMode === 'tracking'
+            ? '/rastreo'
+            : '/';
+      if (window.location.pathname !== nextPath || window.location.search) {
+        window.history.pushState({}, '', nextPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const parsed = readRouteFromWindow();
+      setRouteMode(parsed.mode);
+      setTrackingFolio(parsed.folio);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const refreshAccessUsers = useCallback(async () => {
     setLoadingAccessUsers(true);
     try {
@@ -143,6 +196,18 @@ export default function App() {
     }
   }, []);
 
+  const refreshAppointments = useCallback(async () => {
+    setLoadingAppointments(true);
+    try {
+      const items = await listAppointments();
+      setAppointments(items);
+    } catch {
+      // Silenciar si aún no existen permisos de lectura para appointments
+    } finally {
+      setLoadingAppointments(false);
+    }
+  }, []);
+
   useEffect(() => {
     const unsubscribeAuth = subscribeAuthState((user) => {
       setAuthUser(user);
@@ -152,6 +217,7 @@ export default function App() {
         setAccessRecord(null);
         setAccessSyncWarning(false);
         setAccessUsers([]);
+        setAppointments([]);
         setPatients([]);
         setLabOrders([]);
         setSales([]);
@@ -188,6 +254,7 @@ export default function App() {
         setCatalog([]);
         setSettings(DEFAULT_SETTINGS);
         setAccessUsers([]);
+        setAppointments([]);
         setLoading(false);
         return;
       }
@@ -204,6 +271,7 @@ export default function App() {
         setSelectedSaleId(snapshot.sales[0]?.id ?? null);
         setLoading(false);
 
+        void refreshAppointments();
         if (record.role === 'admin') {
           void refreshAccessUsers();
         }
@@ -219,11 +287,11 @@ export default function App() {
         setLoading(false);
       }
     },
-    [refreshAccessUsers]
+    [refreshAccessUsers, refreshAppointments]
   );
 
   useEffect(() => {
-    if (!authUser) return;
+    if (routeMode !== 'system' || !authUser) return;
     let active = true;
     const unsubscribeSync = opticalRepository.subscribeSyncStatus(setSyncStatus);
     void verifyUserAndLoadWorkspace(authUser, () => active);
@@ -232,7 +300,7 @@ export default function App() {
       active = false;
       unsubscribeSync();
     };
-  }, [authUser, verifyUserAndLoadWorkspace]);
+  }, [routeMode, authUser, verifyUserAndLoadWorkspace]);
 
   // Métricas limpias para barra superior
   const summaryStats = useMemo(() => {
@@ -472,9 +540,31 @@ export default function App() {
     showToast(`Registro eliminado (${emailId})`);
   };
 
+  const handleUpdateAppointmentStatus = async (
+    id: string,
+    status: AppointmentStatus
+  ) => {
+    await updateAppointmentStatus(id, status);
+    setAppointments((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, estatus: status } : item))
+    );
+    showToast(`Estatus de cita actualizado a ${status}`);
+  };
+
+  const handleDeleteAppointment = async (id: string) => {
+    await deleteAppointment(id);
+    setAppointments((prev) => prev.filter((item) => item.id !== id));
+    showToast('Cita eliminada');
+  };
+
   const pendingAccessCount = useMemo(
     () => accessUsers.filter((u) => u.status === 'pending').length,
     [accessUsers]
+  );
+
+  const pendingAppointmentsCount = useMemo(
+    () => appointments.filter((a) => a.estatus === 'pendiente').length,
+    [appointments]
   );
 
   const handleNavClick = (view: AppView) => {
@@ -488,14 +578,26 @@ export default function App() {
     opticalRepository.clearLocalCache();
     setAccessRecord(null);
     setAccessUsers([]);
+    setAppointments([]);
     setAccessSyncWarning(false);
   };
 
-  if (
-    publicTrackingMode &&
-    (!authUser || (accessRecord && accessRecord.status !== 'approved'))
-  ) {
-    return <OrderTrackingView initialFolio={initialTracking.folio} />;
+  if (routeMode === 'storefront') {
+    return (
+      <PublicStorefrontView
+        onOpenSystem={() => navigateToRoute('system')}
+        onOpenTracking={() => navigateToRoute('tracking')}
+      />
+    );
+  }
+
+  if (routeMode === 'tracking') {
+    return (
+      <OrderTrackingView
+        initialFolio={trackingFolio}
+        onBackToStore={() => navigateToRoute('storefront')}
+      />
+    );
   }
 
   if (authLoading || (authUser && accessChecking && !accessRecord)) {
@@ -511,7 +613,8 @@ export default function App() {
       <LoginView
         externalError={authError}
         onClearExternalError={() => setAuthError(null)}
-        onOpenTracking={() => setPublicTrackingMode(true)}
+        onOpenTracking={() => navigateToRoute('tracking')}
+        onBackToStore={() => navigateToRoute('storefront')}
       />
     );
   }
@@ -539,7 +642,7 @@ export default function App() {
         onSignOut={() => {
           void handleSignOut();
         }}
-        onOpenTracking={() => setPublicTrackingMode(true)}
+        onOpenTracking={() => navigateToRoute('tracking')}
       />
     );
   }
@@ -589,6 +692,11 @@ export default function App() {
                 {id === 'pos' && posCart.length > 0 && (
                   <span className="font-mono text-xs tabular-nums text-teal-700 font-semibold">
                     {posCart.reduce((acc, item) => acc + item.cantidad, 0)}
+                  </span>
+                )}
+                {id === 'citas' && pendingAppointmentsCount > 0 && (
+                  <span className="font-mono text-xs tabular-nums text-teal-700 font-semibold">
+                    {pendingAppointmentsCount}
                   </span>
                 )}
                 {id === 'ajustes' && accessRecord.role === 'admin' && pendingAccessCount > 0 && (
@@ -826,6 +934,18 @@ export default function App() {
               }}
               onRegisterPayment={handleRegisterPayment}
               onNotify={showToast}
+            />
+          )}
+
+          {activeView === 'citas' && (
+            <AppointmentsView
+              appointments={appointments}
+              loading={loadingAppointments}
+              onRefresh={() => {
+                void refreshAppointments();
+              }}
+              onUpdateStatus={handleUpdateAppointmentStatus}
+              onDeleteAppointment={handleDeleteAppointment}
             />
           )}
 

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   Calendar,
   CheckCircle2,
   Clock,
@@ -19,6 +20,7 @@ import { BrandLogo } from './BrandLogo';
 
 interface OrderTrackingViewProps {
   initialFolio?: string;
+  onBackToStore?: () => void;
 }
 
 const LAB_STEPS = [
@@ -51,6 +53,7 @@ function getStepIndex(estatus: PublicOrderTracking['estatus']): number {
 
 export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
   initialFolio = '',
+  onBackToStore,
 }) => {
   const [folioInput, setFolioInput] = useState(initialFolio);
   const [loading, setLoading] = useState(false);
@@ -317,6 +320,18 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                 Preguntar por WhatsApp
               </a>
             </div>
+          </div>
+        )}
+        {onBackToStore && (
+          <div className="text-center pt-1">
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-teal-800 transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Volver a la página principal de COE Visión Lux</span>
+            </button>
           </div>
         )}
       </div>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertCircle, Search } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Search } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { mapAuthErrorMessage, signInWithGoogle } from '../services/auth';
 
@@ -7,12 +7,14 @@ interface LoginViewProps {
   externalError?: string | null;
   onClearExternalError?: () => void;
   onOpenTracking?: () => void;
+  onBackToStore?: () => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
   externalError = null,
   onClearExternalError,
   onOpenTracking,
+  onBackToStore,
 }) => {
   const [rememberSession, setRememberSession] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -121,9 +123,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         )}
 
-        <p className="mt-4 text-center text-[11px] text-slate-400">
-          Acceso exclusivo para personal autorizado · COE Visión Lux
-        </p>
+        <div className="mt-4 flex flex-col items-center gap-2 text-center">
+          {onBackToStore && (
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-teal-800 transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Volver a la página pública de COE Visión Lux</span>
+            </button>
+          )}
+          <p className="text-[11px] text-slate-400">
+            Acceso exclusivo para personal autorizado · COE Visión Lux
+          </p>
+        </div>
       </div>
     </div>
   );

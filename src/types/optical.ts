@@ -126,6 +126,7 @@ export type AppView =
   | 'laboratorio'
   | 'pos'
   | 'notas'
+  | 'citas'
   | 'transpositor'
   | 'ajustes';
 
@@ -143,6 +144,32 @@ export interface PublicOrderTracking {
   opticaNombre: string;
   opticaWhatsapp: string;
   opticaDireccion: string;
+}
+
+export interface PublicCatalogItem {
+  id: string;
+  categoria: CatalogCategory;
+  nombre: string;
+  detalle: string;
+}
+
+export type AppointmentStatus =
+  | 'pendiente'
+  | 'confirmada'
+  | 'completada'
+  | 'cancelada';
+
+export interface EyeExamAppointment {
+  id: string;
+  nombre: string;
+  telefono: string;
+  fechaPreferida: string;
+  horarioPreferido: string;
+  motivo: string;
+  notas?: string;
+  estatus: AppointmentStatus;
+  creadoEn: string;
+  actualizadoEn: string;
 }
 
 export type AccessRole = 'admin' | 'staff';
