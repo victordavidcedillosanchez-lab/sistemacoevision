@@ -1,0 +1,6 @@
+{
+  "name": "Claridad Óptica",
+  "description": "Sistema de gestión clínica y punto de venta para ópticas en México: pacientes, recetas OD/OI, laboratorio y notas de venta.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
