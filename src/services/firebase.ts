@@ -1,5 +1,6 @@
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import { Analytics, getAnalytics, isSupported } from 'firebase/analytics';
+import { Auth, getAuth } from 'firebase/auth';
 import {
   Firestore,
   doc,
@@ -51,6 +52,7 @@ const app: FirebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 export const db: Firestore = getFirestore(app);
+export const auth: Auth = getAuth(app);
 
 let analyticsPromise: Promise<Analytics | null> | null = null;
 

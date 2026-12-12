@@ -35,6 +35,22 @@ export interface OpticalStoreSnapshot {
 
 export type CloudSyncStatus = 'syncing' | 'synced' | 'offline';
 
+export class UnauthorizedCloudAccessError extends Error {
+  constructor() {
+    super('Cuenta sin permisos de acceso en Cloud Firestore.');
+    this.name = 'UnauthorizedCloudAccessError';
+  }
+}
+
+function isPermissionDeniedError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    String((error as { code?: unknown }).code) === 'permission-denied'
+  );
+}
+
 /**
  * Interfaz estándar de persistencia para la óptica.
  * Permite intercambiar `localStorage` por Firebase Firestore sin modificar
@@ -49,6 +65,7 @@ export interface OpticalRepository {
   saveCatalog(catalog: CatalogItem[]): Promise<void>;
   saveSettings(settings: OpticalSettings): Promise<void>;
   resetDemoData(): Promise<OpticalStoreSnapshot>;
+  clearLocalCache(): void;
   getSyncStatus(): CloudSyncStatus;
   subscribeSyncStatus(listener: (status: CloudSyncStatus) => void): () => void;
 }
@@ -159,6 +176,16 @@ function applyLegacyBrandMigration(
 
 export class LocalStorageOpticalRepository implements OpticalRepository {
   readonly mode = 'localStorage' as const;
+
+  clearLocalCache(): void {
+    try {
+      Object.values(STORAGE_KEYS).forEach((key) => {
+        window.localStorage.removeItem(key);
+      });
+    } catch {
+      // Silenciar errores en entornos restringidos
+    }
+  }
 
   getSyncStatus(): CloudSyncStatus {
     return 'offline';
@@ -295,6 +322,10 @@ export class FirestoreOpticalRepository implements OpticalRepository {
   private activeCloudOps = 0;
   private listeners = new Set<(status: CloudSyncStatus) => void>();
 
+  clearLocalCache(): void {
+    this.localCache.clearLocalCache();
+  }
+
   getSyncStatus(): CloudSyncStatus {
     return this.syncStatus;
   }
@@ -409,6 +440,11 @@ export class FirestoreOpticalRepository implements OpticalRepository {
       this.endCloudOp(true);
       return syncedSnapshot;
     } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        this.localCache.clearLocalCache();
+        this.endCloudOp(false);
+        throw new UnauthorizedCloudAccessError();
+      }
       console.warn(
         'Error al sincronizar con Cloud Firestore; usando respaldo localStorage.',
         error

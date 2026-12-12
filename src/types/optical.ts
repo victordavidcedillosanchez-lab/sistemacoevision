@@ -95,6 +95,7 @@ export interface SaleNote {
   patientId?: string;
   patientName: string;
   patientPhone?: string;
+  patientEmail?: string;
   labOrderId?: string;
   labOrderFolio?: string;
   items: CartItem[];

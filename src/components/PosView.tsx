@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Minus,
@@ -64,11 +64,19 @@ export const PosView: React.FC<PosViewProps> = ({
   const [customDesc, setCustomDesc] = useState('');
   const [customPrice, setCustomPrice] = useState('');
 
-  // Pago / Anticipo
+  // Pago / Anticipo y contacto rápido para envío
+  const [contactPhone, setContactPhone] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
   const [anticipoStr, setAnticipoStr] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Efectivo');
   const [observaciones, setObservaciones] = useState('');
   const [checkoutError, setCheckoutError] = useState('');
+
+  useEffect(() => {
+    const selected = patients.find((p) => p.id === selectedPatientId);
+    setContactPhone(selected?.telefono ?? '');
+    setContactEmail(selected?.correo ?? '');
+  }, [selectedPatientId, patients]);
 
   const activeCatalog = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -199,7 +207,8 @@ export const PosView: React.FC<PosViewProps> = ({
       fecha: nowIso,
       patientId: patient?.id,
       patientName: patient?.nombre ?? 'Público en general',
-      patientPhone: patient?.telefono,
+      patientPhone: contactPhone.trim() || patient?.telefono || undefined,
+      patientEmail: contactEmail.trim() || patient?.correo || undefined,
       labOrderId: linkedLab?.id,
       labOrderFolio: linkedLab?.folio,
       items: cart,
@@ -410,6 +419,41 @@ export const PosView: React.FC<PosViewProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="pos-contact-phone"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                WhatsApp envío (opcional)
+              </label>
+              <input
+                id="pos-contact-phone"
+                type="tel"
+                value={contactPhone}
+                onChange={(e) => setContactPhone(e.target.value)}
+                placeholder="Ej. 221 974 6450"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-mono tabular-nums text-slate-900 focus:border-teal-700 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="pos-contact-email"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Correo envío (opcional)
+              </label>
+              <input
+                id="pos-contact-email"
+                type="email"
+                value={contactEmail}
+                onChange={(e) => setContactEmail(e.target.value)}
+                placeholder="cliente@correo.com"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+              />
             </div>
           </div>
 

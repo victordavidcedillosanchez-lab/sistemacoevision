@@ -12,6 +12,7 @@ import {
   Cloud,
   CloudOff,
   RefreshCw,
+  LogOut,
 } from 'lucide-react';
 import {
   AppView,
@@ -26,7 +27,16 @@ import {
   SaleNote,
 } from './types/optical';
 import { DEFAULT_SETTINGS } from './data/seedData';
-import { CloudSyncStatus, opticalRepository } from './services/repository';
+import {
+  CloudSyncStatus,
+  UnauthorizedCloudAccessError,
+  opticalRepository,
+} from './services/repository';
+import {
+  AuthSessionUser,
+  signOutSession,
+  subscribeAuthState,
+} from './services/auth';
 import { createId, formatMXN } from './utils/formatters';
 import { PatientsView } from './components/PatientsView';
 import { LabOrdersView } from './components/LabOrdersView';
@@ -35,6 +45,7 @@ import { SalesNotesView } from './components/SalesNotesView';
 import { SettingsView } from './components/SettingsView';
 import { TranspositorView } from './components/TranspositorView';
 import { BrandLogo } from './components/BrandLogo';
+import { LoginView } from './components/LoginView';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'pacientes', label: 'Pacientes', icon: Users },
@@ -46,6 +57,8 @@ const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ class
 ];
 
 export default function App() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState<AppView>('pacientes');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -66,9 +79,11 @@ export default function App() {
   const [posPatientId, setPosPatientId] = useState('');
   const [posLabOrderId, setPosLabOrderId] = useState('');
   const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
+  const [justCreatedSaleId, setJustCreatedSaleId] = useState<string | null>(null);
 
-  // Notificación toast y estado de sincronización con Cloud Firestore
+  // Notificación toast, error de autorización y estado de sincronización con Cloud Firestore
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>(() =>
     opticalRepository.getSyncStatus()
   );
@@ -84,23 +99,61 @@ export default function App() {
   }, [toastMsg]);
 
   useEffect(() => {
-    const unsubscribe = opticalRepository.subscribeSyncStatus(setSyncStatus);
-    let active = true;
-    opticalRepository.loadAll().then((snapshot) => {
-      if (!active) return;
-      setPatients(snapshot.patients);
-      setLabOrders(snapshot.labOrders);
-      setSales(snapshot.sales);
-      setCatalog(snapshot.catalog);
-      setSettings(snapshot.settings);
-      setSelectedSaleId(snapshot.sales[0]?.id ?? null);
-      setLoading(false);
+    const unsubscribeAuth = subscribeAuthState((user) => {
+      setAuthUser(user);
+      setAuthLoading(false);
+      if (!user) {
+        setPatients([]);
+        setLabOrders([]);
+        setSales([]);
+        setCatalog([]);
+        setSettings(DEFAULT_SETTINGS);
+        setLabPrefill(null);
+        setPosCart([]);
+        setPosPatientId('');
+        setPosLabOrderId('');
+        setSelectedSaleId(null);
+        setJustCreatedSaleId(null);
+        setLoading(false);
+      }
     });
+    return () => unsubscribeAuth();
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
+    setLoading(true);
+    setAuthError(null);
+    const unsubscribeSync = opticalRepository.subscribeSyncStatus(setSyncStatus);
+    let active = true;
+    opticalRepository
+      .loadAll()
+      .then((snapshot) => {
+        if (!active) return;
+        setPatients(snapshot.patients);
+        setLabOrders(snapshot.labOrders);
+        setSales(snapshot.sales);
+        setCatalog(snapshot.catalog);
+        setSettings(snapshot.settings);
+        setSelectedSaleId(snapshot.sales[0]?.id ?? null);
+        setLoading(false);
+      })
+      .catch(async (error) => {
+        if (!active) return;
+        if (error instanceof UnauthorizedCloudAccessError) {
+          setAuthError(
+            `La cuenta ${authUser.email || 'seleccionada'} no está autorizada para acceder a COE Visión Lux.`
+          );
+          await signOutSession();
+          opticalRepository.clearLocalCache();
+        }
+        setLoading(false);
+      });
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribeSync();
     };
-  }, []);
+  }, [authUser?.uid]);
 
   // Métricas limpias para barra superior
   const summaryStats = useMemo(() => {
@@ -242,6 +295,7 @@ export default function App() {
     setPosPatientId('');
     setPosLabOrderId('');
     setSelectedSaleId(sale.id);
+    setJustCreatedSaleId(sale.id);
     setActiveView('notas');
     showToast(`Nota de venta ${sale.folio} generada`);
   };
@@ -306,6 +360,29 @@ export default function App() {
     setActiveView(view);
     setMobileMenuOpen(false);
   };
+
+  const handleSignOut = async () => {
+    setMobileMenuOpen(false);
+    await signOutSession();
+    opticalRepository.clearLocalCache();
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="text-sm text-slate-500">Verificando sesión...</div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <LoginView
+        externalError={authError}
+        onClearExternalError={() => setAuthError(null)}
+      />
+    );
+  }
 
   if (loading) {
     return (
@@ -375,6 +452,20 @@ export default function App() {
               {formatMXN(summaryStats.pendingBalance)}
             </span>
           </div>
+          <div className="pt-3 mt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+            <span className="truncate text-[11px] text-slate-500" title={authUser.email}>
+              {authUser.email}
+            </span>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 shrink-0 cursor-pointer"
+              title="Cerrar sesión"
+            >
+              <LogOut className="h-3 w-3" />
+              Salir
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -421,6 +512,19 @@ export default function App() {
                 );
               })}
             </nav>
+            <div className="border-t border-slate-200 p-3 flex items-center justify-between gap-2 text-xs">
+              <span className="truncate text-slate-500" title={authUser.email}>
+                {authUser.email}
+              </span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Salir
+              </button>
+            </div>
           </aside>
         </div>
       )}
@@ -544,9 +648,19 @@ export default function App() {
             <SalesNotesView
               sales={sales}
               settings={settings}
+              patients={patients}
+              labOrders={labOrders}
               selectedSaleId={selectedSaleId}
-              onSelectSale={setSelectedSaleId}
+              justCreatedSaleId={justCreatedSaleId}
+              onDismissJustCreated={() => setJustCreatedSaleId(null)}
+              onSelectSale={(id) => {
+                setSelectedSaleId(id);
+                if (id !== justCreatedSaleId) {
+                  setJustCreatedSaleId(null);
+                }
+              }}
               onRegisterPayment={handleRegisterPayment}
+              onNotify={showToast}
             />
           )}
 

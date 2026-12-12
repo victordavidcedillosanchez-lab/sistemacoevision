@@ -8,20 +8,41 @@ import {
   X,
   FileText,
   Receipt,
+  Share2,
+  MessageCircle,
+  Mail,
+  Download,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
+  LabOrder,
   OpticalSettings,
+  Patient,
   PaymentMethod,
   PrintFormat,
   SaleNote,
 } from '../types/optical';
 import { formatDateTime, formatMXN } from '../utils/formatters';
+import {
+  buildGmailComposeUrl,
+  buildSaleEmailSubject,
+  buildSaleShareText,
+  buildWhatsAppShareUrl,
+  copyPngBlobToClipboard,
+  downloadBlobAsFile,
+  renderSaleNotePng,
+} from '../utils/saleShare';
 import { BrandLogo } from './BrandLogo';
+import { SaleShareModal } from './SaleShareModal';
 
 interface SalesNotesViewProps {
   sales: SaleNote[];
   settings: OpticalSettings;
+  patients?: Patient[];
+  labOrders?: LabOrder[];
   selectedSaleId: string | null;
+  justCreatedSaleId?: string | null;
+  onDismissJustCreated?: () => void;
   onSelectSale: (id: string) => void;
   onRegisterPayment: (
     saleId: string,
@@ -29,14 +50,20 @@ interface SalesNotesViewProps {
     metodo: PaymentMethod,
     nota?: string
   ) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export const SalesNotesView: React.FC<SalesNotesViewProps> = ({
   sales,
   settings,
+  patients = [],
+  labOrders = [],
   selectedSaleId,
+  justCreatedSaleId = null,
+  onDismissJustCreated,
   onSelectSale,
   onRegisterPayment,
+  onNotify,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'Todas' | 'Pendientes' | 'Liquidadas'>(
     'Todas'
@@ -44,12 +71,14 @@ export const SalesNotesView: React.FC<SalesNotesViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [printFormat, setPrintFormat] = useState<PrintFormat>('80mm');
 
-  // Modal de abono
+  // Modal de abono y modal de envío
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [abonoMonto, setAbonoMonto] = useState('');
   const [abonoMetodo, setAbonoMetodo] = useState<PaymentMethod>('Efectivo');
   const [abonoNota, setAbonoNota] = useState('');
   const [abonoError, setAbonoError] = useState('');
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [generatingQuickPng, setGeneratingQuickPng] = useState(false);
 
   const filteredSales = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -70,6 +99,31 @@ export const SalesNotesView: React.FC<SalesNotesViewProps> = ({
     const found = sales.find((s) => s.id === selectedSaleId);
     return found ?? filteredSales[0] ?? sales[0] ?? null;
   }, [sales, selectedSaleId, filteredSales]);
+
+  const activePatient = useMemo(() => {
+    if (!activeSale?.patientId) return null;
+    return patients.find((p) => p.id === activeSale.patientId) ?? null;
+  }, [activeSale, patients]);
+
+  const activeLabOrder = useMemo(() => {
+    if (!activeSale?.labOrderId) return null;
+    return labOrders.find((o) => o.id === activeSale.labOrderId) ?? null;
+  }, [activeSale, labOrders]);
+
+  const quickWhatsAppUrl = useMemo(() => {
+    if (!activeSale) return '#';
+    const phone = activeSale.patientPhone || activePatient?.telefono || '';
+    const text = buildSaleShareText(activeSale, settings, activeLabOrder);
+    return buildWhatsAppShareUrl(phone, text);
+  }, [activeSale, activePatient, activeLabOrder, settings]);
+
+  const quickGmailUrl = useMemo(() => {
+    if (!activeSale) return '#';
+    const email = activeSale.patientEmail || activePatient?.correo || '';
+    const subject = buildSaleEmailSubject(activeSale, settings);
+    const text = buildSaleShareText(activeSale, settings, activeLabOrder);
+    return buildGmailComposeUrl(email, subject, text);
+  }, [activeSale, activePatient, activeLabOrder, settings]);
 
   const openAbonoModal = () => {
     if (!activeSale) return;
@@ -105,6 +159,45 @@ export const SalesNotesView: React.FC<SalesNotesViewProps> = ({
     window.print();
   };
 
+  const handleQuickDownloadPng = async () => {
+    if (!activeSale || generatingQuickPng) return;
+    setGeneratingQuickPng(true);
+    try {
+      const { blob, filename } = await renderSaleNotePng(
+        activeSale,
+        settings,
+        printFormat,
+        activeLabOrder
+      );
+      downloadBlobAsFile(blob, filename);
+      onNotify?.(`Imagen ${filename} descargada`);
+    } finally {
+      setGeneratingQuickPng(false);
+    }
+  };
+
+  const handleQuickCopyPng = async () => {
+    if (!activeSale || generatingQuickPng) return;
+    setGeneratingQuickPng(true);
+    try {
+      const { blob, filename } = await renderSaleNotePng(
+        activeSale,
+        settings,
+        printFormat,
+        activeLabOrder
+      );
+      const copied = await copyPngBlobToClipboard(blob);
+      if (copied) {
+        onNotify?.('Imagen PNG copiada al portapapeles');
+      } else {
+        downloadBlobAsFile(blob, filename);
+        onNotify?.(`Imagen ${filename} descargada`);
+      }
+    } finally {
+      setGeneratingQuickPng(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Cabecera (oculta al imprimir) */}
@@ -130,6 +223,14 @@ export const SalesNotesView: React.FC<SalesNotesViewProps> = ({
                 Registrar abono
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setShareModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            >
+              <Share2 className="h-4 w-4 text-teal-700" />
+              Enviar al cliente
+            </button>
             <button
               type="button"
               onClick={handlePrint}
@@ -265,6 +366,76 @@ export const SalesNotesView: React.FC<SalesNotesViewProps> = ({
               </button>
             </div>
           </div>
+
+          {activeSale && justCreatedSaleId === activeSale.id && (
+            <div className="no-print rounded-xl border border-teal-200 bg-teal-50/70 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    Nota {activeSale.folio} lista para enviar
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Envía el comprobante con formato por WhatsApp o correo, o descarga la imagen en formato {printFormat === '80mm' ? 'Ticket 80mm' : 'Carta'}.
+                  </p>
+                </div>
+                {onDismissJustCreated && (
+                  <button
+                    type="button"
+                    onClick={onDismissJustCreated}
+                    className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-slate-700 cursor-pointer"
+                    aria-label="Ocultar aviso"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={quickWhatsAppUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  WhatsApp
+                </a>
+                <a
+                  href={quickGmailUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  Correo
+                </a>
+                <button
+                  type="button"
+                  onClick={handleQuickDownloadPng}
+                  disabled={generatingQuickPng}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5 text-teal-700" />
+                  Descargar PNG
+                </button>
+                <button
+                  type="button"
+                  onClick={handleQuickCopyPng}
+                  disabled={generatingQuickPng}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-teal-700" />
+                  Copiar imagen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShareModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  Editar envío
+                </button>
+              </div>
+            </div>
+          )}
 
           {!activeSale ? (
             <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
@@ -639,6 +810,19 @@ export const SalesNotesView: React.FC<SalesNotesViewProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {shareModalOpen && activeSale && (
+        <SaleShareModal
+          sale={activeSale}
+          settings={settings}
+          patient={activePatient}
+          linkedLabOrder={activeLabOrder}
+          format={printFormat}
+          onChangeFormat={setPrintFormat}
+          onClose={() => setShareModalOpen(false)}
+          onNotify={(msg) => onNotify?.(msg)}
+        />
       )}
     </div>
   );
